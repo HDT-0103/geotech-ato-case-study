@@ -44,7 +44,101 @@ All times are GMT+7 as recorded. Numbers come from the scripts in `src/` (see RE
 - *Wrongly flags:* gamers buying several in-game items, transit/parking taps, split bills or app-store micro-purchases. Mitigation: escalate only if the device is new for the customer or a large charge follows.
 - *How a ring adapts:* spread tests over hours, test with amounts just above 50k, or test each stolen card once from a different device. Counter: count small charges *per device across customers* and use longer windows, which leads back to the cross-account device link from Part 1.
 
-<!-- PART3 -->
+## Part 3 — AI investigation agent
+
+### 3.1 Review of the summary for Lan #20
+
+**Verdict right (fraud), reasoning almost entirely wrong.** I would not sign this summary.
+
+| Sentence | Accept? | Why |
+|---|---|---|
+| "FRAUD (confidence 98%)" | Verdict yes, number no | Fraud is correct, but 98% is not earned by the evidence cited, most of which is false |
+| "Washington, D.C. at 8:50 PM local time" | **Reject** | 20:50 is **GMT+7**. In D.C. (EDT, UTC−4) that is **9:50 AM**. Also the GPS is probably spoofed, so "made in D.C." is unproven |
+| "an unusual hour for this customer" | **Reject** | Lan has 2 prior transactions; there is no baseline for "usual hour" |
+| "Device … never been seen on any account before" | **Reject, and inverted** | The device was used on Thao #2, #8 and Lan #17–#19. Being seen before is the strongest evidence |
+| "IP 156.33.242.9 is a known VPN address" | **Reject** | #20's IP is `156.33.242.12` (`.9` is Thao #8). "Known VPN" cites no source |
+| "history of chargebacks" | **Reject** | Lan disputed one transaction, this one. Fabricated, and it blames the victim |
+| "block the device and close the customer's account" | Half | Block the device: yes. Closing the victim's account: harmful. Should be: reissue Lan's card, refund #20, review #17–#19, link to Thao's case |
+
+**Missing evidence:** card-testing #17–#19 minutes before; the device shared with Thao (one attacker, two victims); impossible travel to #21 on Lan's usual device in Hanoi; #20 is not on her usual device `D8:BB:…`.
+
+### 3.2 Flow
+
+```mermaid
+flowchart TD
+  A[Dispute received: tx_id] --> B[get_transaction_and_customer]
+  B --> V{Data valid?<br/>lat/lon, IP, device}
+  V -- invalid field --> V2[Mark field 'unknown',<br/>never infer it]
+  V --> C[Call evidence tools:<br/>device cross-account, geo & local time,<br/>IP reputation, velocity window]
+  V2 --> C
+  C --> D[LLM drafts summary<br/>ONLY from tool JSON, every claim cites a tool]
+  D --> G{Grounding check<br/>deterministic}
+  G -- claim not in tool output --> R[Return to LLM once<br/>with the failed claims]
+  R --> G
+  G -- passes --> H{Hand to human?}
+  H -- "conflicting evidence, invalid key field,<br/>amount above limit, action = freeze or close,<br/>2nd grounding failure, confidence below 0.8" --> HU[needs_human:<br/>analyst gets draft + evidence]
+  H -- no --> OUT[Return verdict + evidence + allowed action<br/>analyst approves before any action]
+```
+
+The agent never takes an action itself: it only *recommends* from a fixed list.
+
+### 3.3 Tools (all deterministic code, no LLM inside)
+
+| Tool | Input → returns | Prevents |
+|---|---|---|
+| `get_transaction_and_customer` | tx_id → exact row, customer profile, usual device, dispute history | Wrong IP (`.9` vs `.12`); fake "chargeback history" |
+| `check_device_cross_account` | device_id, lookback_days → every customer and tx_id that used it | "Never seen on any account before" |
+| `compute_geo_and_local_time` | tx_id → distance/speed from previous valid tx and from home, local time at GPS, data-quality flags | "8:50 PM local time"; missed impossible travel to #21 |
+| `check_ip_reputation` | ip → valid?, ASN/owner, VPN/proxy flag *with source*, other customers on this IP | Unsourced "known VPN" claim; using an invalid IP like #9 |
+| `get_velocity_window` | customer, device, time, minutes → transactions around it + burst flag | Missing card-testing #17–#19 |
+
+**Why the agent must never do distance or time maths.** LLMs predict text, they don't calculate: the sample shows the exact failure (it read 20:50 as local time and ended up 11 hours off). Time zones, daylight saving and haversine are trivial in code and error-prone in prose; a wrong number then looks authoritative. Code is also testable and gives the same answer every run, which an analyst and an auditor can check.
+
+### 3.4 Grounding check
+
+After drafting, code (not another LLM) extracts every **checkable entity** from the summary: IPs, device IDs, tx_ids, amounts, times, counts and history claims ("never seen", "history of chargebacks"), and requires each to match a field in that case's tool outputs. The output format forces each evidence line to carry a `tool` + `field`; any line without one, or whose value differs from that field, fails. Recommended actions must come from an allowed enum.
+
+*On the #20 summary it would flag:* IP `156.33.242.9` ≠ tool value `.12`; "never seen" vs device tool returning 5 earlier tx; "history of chargebacks" vs dispute count 1; "8:50 PM local" vs tool local time 09:50 EDT; "known VPN" with no reputation result; "close account" not in the action enum.
+*It could still miss:* reasoning that is grounded but wrong (true facts, bad inference, e.g. "unusual hour" from 2 data points), important evidence the agent simply **left out** (#17–#19), and a well-calibrated-looking but unjustified confidence number. Omissions are covered by making the evidence tools mandatory and checking that each tool's key finding appears in the summary.
+
+### 3.5 System prompt (≤300 words)
+
+> You are a fraud investigation assistant for GeoTech analysts. You prepare a case summary for one disputed transaction. You do not decide or act; an analyst does.
+>
+> **Process.** Call `get_transaction_and_customer` first, then all of: `check_device_cross_account`, `compute_geo_and_local_time`, `check_ip_reputation`, `get_velocity_window`. Use only facts returned by these tools in this case.
+>
+> **Output (JSON):**
+> - `verdict`: `fraud` | `legit` | `needs_human`
+> - `confidence`: 0–1
+> - `evidence`: list of `{claim, tool, field, value}`; copy values exactly as returned
+> - `contradicting_evidence`: same format; never leave out evidence that weakens your verdict
+> - `related_transactions`: tx_ids the tools linked to this case
+> - `recommended_action`: one of `none`, `block_device`, `reissue_card`, `refund`, `step_up_auth`, `escalate_to_analyst`
+>
+> **Never:**
+> - compute distances, speeds, time zones or local times yourself; use the tool value;
+> - state a fact not in a tool output (no "known VPN", "history of…", "unusual for this customer" unless a tool returned it);
+> - guess or repair an invalid value (e.g. an IP with an octet above 255); report it as invalid and unknown;
+> - recommend closing, freezing or penalising the customer's account;
+> - treat a shared IP alone as proof of a link; device, timing and location together are needed.
+>
+> **Return `needs_human` when:**
+> - a key field (device, IP, location) is invalid or missing;
+> - strong evidence points in both directions;
+> - a tool fails or returns nothing;
+> - the amount exceeds 10,000,000 VND or the case links more than one customer;
+> - your confidence is below 0.8.
+>
+> State uncertainty plainly. "Can't tell" with reasons is a correct answer.
+
+### 3.6 Trusting it
+
+**Test cases** (each with an analyst-agreed expected output):
+1. **Lan #20 → fraud.** Must cite the shared device, card testing #17–#19 and impossible travel to #21; must use IP `.12`; must not recommend closing the account.
+2. **Minh #15 → legit.** Shared IP with Thao must be listed as weak/contradicting evidence, not a reason to freeze. Tests the false-positive trap.
+3. **Thao #9 → needs_human (can't tell).** Invalid IP must be reported as invalid, not "corrected" to the attacker range; home GPS vs unknown device must both appear.
+
+**Measures to track:** (1) **Grounding accuracy**: share of evidence claims that match tool outputs exactly (target ~100%; any failure is a bug). (2) **Analyst override rate**: share of verdicts or actions analysts change, split by verdict, plus how often `needs_human` was the right call. A rising override rate is the earliest sign the agent should not be trusted.
 
 ---
 
