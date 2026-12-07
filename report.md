@@ -21,13 +21,30 @@ All times are GMT+7 as recorded. Numbers come from the scripts in `src/` (see RE
 1. **Thao ↔ Lan: strong (same attacker).** The SQL query returns one device used by two customers: `A8:20:66:58:8D:41` (Thao #2, #8; Lan #17–#20). On Sep 19 it hit Lan at 20:31–20:36, Thao at 20:42 and Lan again at 20:50, all within 19 minutes. The same sessions share the `156.33.241–242.x` IP range and identical Washington D.C. GPS (`38.897, -77.037`, i.e. the White House, a typical spoofing default). A device ID can be spoofed, but device + IP range + GPS + timing together are hard to explain any other way.
 2. **Inside Thao's case: strong.** Device `BC:3D:85:22:19:BC` appears on #3 (D.C. GPS) and #10 (attacker IP `156.33.241.10`), which ties #3 to the attacker even though its own IP is different.
 3. **Thao #4/#6 ↔ attacker: weak.** Both use unknown devices and `173.166.x` IPs, but share no device or exact IP with the 156.33 sessions. Likely the same ring, not proven.
-4. **Thao ↔ Minh: weak (false-positive trap).** Minh #15 (Netflix, 260k) shares exact IP `173.166.164.121` with Thao #4. Shared IPs are normal for VPN exit nodes and NAT pools, and Minh says he uses a company VPN. Everything else about #15 is his: usual device, home GPS, a small habitual merchant. *Can't fully rule out* that the VPN is a commercial one also used by the attacker; I'd ask Minh which VPN he uses.
+4. **Thao ↔ Minh: weak (false-positive trap).** Minh #15 (Netflix, 260k) shares exact IP `173.166.164.121` with Thao #4. Shared IPs are normal for VPN exit nodes and NAT pools, and Minh says he uses a company VPN. Everything else about #15 is his: usual device, home GPS, a small subscription charge. *Can't fully rule out* that the VPN is a commercial one also used by the attacker; I'd ask Minh which VPN he uses.
 
 **Was the bank right to freeze Minh's card on Sep 12?** No. Every Minh transaction is on his usual device; his trip HCMC → Singapore (91 km/h) → Tokyo (509 km/h, an overnight flight) → HCMC is physically possible; the foreign/VPN IPs match his known travel and VPN use. The freeze was probably triggered by #15 (Sep 12, VPN IP vs Vietnam GPS), which is exactly the IP-country ≠ GPS-country pattern of Rule A below.
 
 **What the code adds.** `geo_analysis` confirms impossible travel #20 → #21 (13,345 km in 11.4 h = 1,169 km/h), so #20 and #21 can't both be Lan, and only #21 is on her usual device. Caveat: in a hijacked account, speed from the *previous* transaction mixes attacker and victim (Thao #9 shows "impossible" only because #8 was the attacker), so speed is supporting evidence, not a verdict on its own.
 
-<!-- PART2 -->
+## Part 2 — Detection design
+
+| Rule | Precision | Recall | False positives/day | Recall with 300 reviews/day (unranked) |
+|---|---|---|---|---|
+| A: IP country ≠ GPS country | 150/1,500 = **10%** | 150/200 = **75%** | 1,350 | 300 × 10% = 30 → **15%** |
+| B: new device + new vendor + >3× avg | 90/250 = **36%** | 90/200 = **45%** | 160 | all 250 reviewed → **45%**, 50 slots spare |
+
+**Decision: deploy B to the analyst queue now; do not deploy A as a blocking or review rule.** A's 75% recall only exists on paper: analysts can open 1 in 5 of its flags, so real recall falls to 15%, and auto-blocking instead would freeze ~1,350 innocent customers a day, travellers on VPNs like Minh. A is still useful as a cheap *feature* (e.g. trigger an OTP step-up, or rank B's spare 50 slots). `python -m src.signals` reproduces these numbers.
+
+**What could change my answer.** (1) **Overlap A∩B**: if most of B's 90 are also in A, the 50 spare slots should go to A∩(new signal) flags, which may be very precise. (2) **Loss in VND**, not counts: if A's extra 60 frauds are large cash-outs and B's are small, the trade-off flips; I don't know which. (3) **Cost of a false positive** (support calls, churn of high-value customers like Minh) vs cost of a missed fraud. (4) Whether flags can be **scored and ranked**: a ranked A queue would beat 15%.
+
+**Why "confirmed fraud" from customer reports misleads.** Labels only exist where a customer complained. Lan reported #20 but not #17–#19: a rule that flags those tiny charges is scored as a **false positive** (precision looks worse than it is), and fraud nobody reports never enters the 200 (recall looks better than it is). Thao's vague "a huge amount" goes the other way: a blanket dispute can label her legit #1 as fraud. Minh never complained, so his freeze is invisible in these metrics. Labels are biased toward large, noticed amounts, so rules tuned on them learn to miss card testing.
+
+**New signal: micro-transaction burst (card testing)** — `src/signals.py::card_testing_burst`. Flags ≥3 charges of ≤50,000 VND on the same customer + device within 15 minutes (all parameters configurable). On our data it flags exactly Lan #17–#19, which A misses (IP and GPS agree) and B misses (amounts are tiny); catching them gives a warning **14 minutes before** the 4.8M cash-out #20. Tested in `tests/test_signals.py`.
+- *Wrongly flags:* gamers buying several in-game items, transit/parking taps, split bills or app-store micro-purchases. Mitigation: escalate only if the device is new for the customer or a large charge follows.
+- *How a ring adapts:* spread tests over hours, test with amounts just above 50k, or test each stolen card once from a different device. Counter: count small charges *per device across customers* and use longer windows, which leads back to the cross-account device link from Part 1.
+
+<!-- PART3 -->
 
 ---
 
@@ -51,7 +68,7 @@ Confidence: H = high, M = medium, L = low. "Attacker infra" = device `A8:20:66:5
 | 12 | Minh | 1,800,000 | legit | H | Usual device; Changi airport, 91 km/h from #11; company-VPN IP |
 | 13 | Minh | 4,500,000 | legit | H | Usual device; Tokyo, 509 km/h from #12 (overnight flight); same VPN IP as #12 |
 | 14 | Minh | 600,000 | legit | H | Usual device, back home, home IP |
-| 15 | Minh | 260,000 | legit | M-H | Usual device, home GPS, small habitual merchant. Only oddity: IP shared with Thao #4 (weak, VPN/NAT) |
+| 15 | Minh | 260,000 | legit | M-H | Usual device, home GPS, small subscription charge. Only oddity: IP shared with Thao #4 (weak, VPN/NAT) |
 | 16 | Lan | 85,000 | legit | H | Usual device, home GPS (Hanoi), home IP |
 | 17 | Lan | 10,000 | fraud | H | Card-testing burst (3 micro-charges in 5 min) on attacker device, D.C. GPS. Not reported by Lan |
 | 18 | Lan | 10,000 | fraud | H | Same as #17 |
