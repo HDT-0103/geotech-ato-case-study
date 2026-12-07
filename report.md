@@ -38,9 +38,10 @@ All times are GMT+7 as recorded. Numbers come from the scripts in `src/` (see RE
 
 **What could change my answer.** (1) **Overlap A∩B**: if most of B's 90 are also in A, the 50 spare slots should go to A∩(new signal) flags, which may be very precise. (2) **Loss in VND**, not counts: if A's extra 60 frauds are large cash-outs and B's are small, the trade-off flips; I don't know which. (3) **Cost of a false positive** (support calls, churn of high-value customers like Minh) vs cost of a missed fraud. (4) Whether flags can be **scored and ranked**: a ranked A queue would beat 15%.
 
-**Why "confirmed fraud" from customer reports misleads.** Labels only exist where a customer complained. Lan reported #20 but not #17–#19: a rule that flags those tiny charges is scored as a **false positive** (precision looks worse than it is), and fraud nobody reports never enters the 200 (recall looks better than it is). Thao's vague "a huge amount" goes the other way: a blanket dispute can label her legit #1 as fraud. Minh never complained, so his freeze is invisible in these metrics. Labels are biased toward large, noticed amounts, so rules tuned on them learn to miss card testing.
+**Why "confirmed fraud" from customer reports misleads.** Labels only exist where a customer complained. Lan reported #20 but not #17–#19: a rule that flags those tiny charges is scored as a **false positive** (precision looks worse than it is), and fraud nobody reports never enters the 200 (recall looks better than it is). Thao's vague "a huge amount" goes the other way: a blanket dispute can label her legit #1 as fraud. Labels are biased toward large, noticed amounts, so rules tuned on them learn to miss card testing.
 
-**New signal: micro-transaction burst (card testing)** — `src/signals.py::card_testing_burst`. Flags ≥3 charges of ≤50,000 VND on the same customer + device within 15 minutes (all parameters configurable). On our data it flags exactly Lan #17–#19, which A misses (IP and GPS agree) and B misses (amounts are tiny); catching them gives a warning **14 minutes before** the 4.8M cash-out #20. Tested in `tests/test_signals.py`.
+**New signal: micro-transaction burst (card testing)** — `src/signals.py::card_testing_burst`. Flags ≥3 charges of ≤50,000 VND on the same customer + device within 15 minutes (all parameters configurable). On our data it flags exactly Lan #17–#19, which B misses (amounts are tiny) and A misses whenever the attacker's IP geolocates to the same country as the spoofed GPS; catching them gives a warning **14 minutes before** the 4.8M cash-out #20. Tested in `tests/test_signals.py`.
+
 - *Wrongly flags:* gamers buying several in-game items, transit/parking taps, split bills or app-store micro-purchases. Mitigation: escalate only if the device is new for the customer or a large charge follows.
 - *How a ring adapts:* spread tests over hours, test with amounts just above 50k, or test each stolen card once from a different device. Counter: count small charges *per device across customers* and use longer windows, which leads back to the cross-account device link from Part 1.
 
@@ -108,6 +109,7 @@ After drafting, code (not another LLM) extracts every **checkable entity** from 
 > **Process.** Call `get_transaction_and_customer` first, then all of: `check_device_cross_account`, `compute_geo_and_local_time`, `check_ip_reputation`, `get_velocity_window`. Use only facts returned by these tools in this case.
 >
 > **Output (JSON):**
+>
 > - `verdict`: `fraud` | `legit` | `needs_human`
 > - `confidence`: 0–1
 > - `evidence`: list of `{claim, tool, field, value}`; copy values exactly as returned
@@ -116,6 +118,7 @@ After drafting, code (not another LLM) extracts every **checkable entity** from 
 > - `recommended_action`: one of `none`, `block_device`, `reissue_card`, `refund`, `step_up_auth`, `escalate_to_analyst`
 >
 > **Never:**
+>
 > - compute distances, speeds, time zones or local times yourself; use the tool value;
 > - state a fact not in a tool output (no "known VPN", "history of…", "unusual for this customer" unless a tool returned it);
 > - guess or repair an invalid value (e.g. an IP with an octet above 255); report it as invalid and unknown;
@@ -123,6 +126,7 @@ After drafting, code (not another LLM) extracts every **checkable entity** from 
 > - treat a shared IP alone as proof of a link; device, timing and location together are needed.
 >
 > **Return `needs_human` when:**
+>
 > - a key field (device, IP, location) is invalid or missing;
 > - strong evidence points in both directions;
 > - a tool fails or returns nothing;
@@ -134,11 +138,17 @@ After drafting, code (not another LLM) extracts every **checkable entity** from 
 ### 3.6 Trusting it
 
 **Test cases** (each with an analyst-agreed expected output):
+
 1. **Lan #20 → fraud.** Must cite the shared device, card testing #17–#19 and impossible travel to #21; must use IP `.12`; must not recommend closing the account.
 2. **Minh #15 → legit.** Shared IP with Thao must be listed as weak/contradicting evidence, not a reason to freeze. Tests the false-positive trap.
 3. **Thao #9 → needs_human (can't tell).** Invalid IP must be reported as invalid, not "corrected" to the attacker range; home GPS vs unknown device must both appear.
 
 **Measures to track:** (1) **Grounding accuracy**: share of evidence claims that match tool outputs exactly (target ~100%; any failure is a bug). (2) **Analyst override rate**: share of verdicts or actions analysts change, split by verdict, plus how often `needs_human` was the right call. A rising override rate is the earliest sign the agent should not be trusted.
+
+## AI tools used
+
+<!-- TODO(author): rewrite this paragraph in your own words before submitting. -->
+I used an AI coding assistant (Claude) to transcribe the PDF tables into CSV, scaffold the scripts and tests, and draft parts of this write-up; I checked every number against the script output and every verdict against the raw rows. **Where I disagreed:** the AI's planning notes said a cross-account device signal "catches #2". It doesn't, not in real time: on Sep 5 device `A8:20:…` had only ever been seen on Thao, and it reached Lan two weeks later. The link explains #2 only in hindsight, which is why I proposed the card-testing signal (which fires *before* the cash-out) as the Part 2 signal instead. I also rejected its claim that Rule B's catches are "high-value" and Rule A's "tiny": nothing in the data says so, which is why loss in VND appears above as missing information.
 
 ---
 
