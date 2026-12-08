@@ -147,8 +147,7 @@ After drafting, code (not another LLM) extracts every **checkable entity** from 
 
 ## AI tools used
 
-<!-- TODO(author): rewrite this paragraph in your own words before submitting. -->
-I used an AI coding assistant (Claude) to transcribe the PDF tables into CSV, scaffold the scripts and tests, and draft parts of this write-up; I checked every number against the script output and every verdict against the raw rows. **Where I disagreed:** the AI's planning notes said a cross-account device signal "catches #2". It doesn't, not in real time: on Sep 5 device `A8:20:…` had only ever been seen on Thao, and it reached Lan two weeks later. The link explains #2 only in hindsight, which is why I proposed the card-testing signal (which fires *before* the cash-out) as the Part 2 signal instead. I also rejected its claim that Rule B's catches are "high-value" and Rule A's "tiny": nothing in the data says so, which is why loss in VND appears above as missing information.
+I used an AI coding assistant (Claude) heavily: it transcribed the PDF tables, wrote most of the code and tests, and drafted most of this report. My role was to review it: I re-ran every script, checked the numbers against the raw rows, and made sure I can explain and defend each verdict. **One place I disagreed**: the AI's planning notes claimed that a shared-device signal "catches #2". It doesn't in real time: on Sep 5 the device had only been seen on Thao's account, and it reached Lan two weeks later. So the link only explains #2 in hindsight, which is why I chose the card-testing signal for Part 2, because it fires before the cash-out.
 
 ---
 
